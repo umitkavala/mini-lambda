@@ -1,0 +1,35 @@
+name: Deploy
+
+# acc deploys on every push to main.
+# prod only deploys when someone starts this workflow by hand and picks "prod":
+# GitHub's required reviewers are not available for this private repo's plan.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy to
+        type: choice
+        options: [acc, prod]
+        default: acc
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment || 'acc' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Manual runs can be started from any branch; only main may be deployed.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'acc' }}
+    env:
+      TARGET: ${{ inputs.environment || 'acc' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy (placeholder)
+        run: echo "Would deploy $GITHUB_SHA to $TARGET"
