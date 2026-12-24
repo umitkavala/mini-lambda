@@ -1,0 +1,78 @@
+version: "2"
+
+run:
+  build-tags: [e2e]
+
+linters:
+  default: standard
+  enable:
+    - cyclop
+    - depguard
+    - funlen
+    - gocognit
+    - nestif
+    - nolintlint
+  settings:
+    cyclop:
+      max-complexity: 10
+    gocognit:
+      min-complexity: 15
+    funlen:
+      lines: 60
+      statements: 40
+    nestif:
+      min-complexity: 4
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    # The import table in CLAUDE.md. Do not relax it without asking.
+    depguard:
+      rules:
+        domain:
+          list-mode: strict
+          files: ["**/internal/domain/**"]
+          allow: [$gostd]
+        domain-only:
+          list-mode: strict
+          files:
+            - "**/internal/api/**"
+            - "**/internal/scheduler/**"
+            - "**/internal/runtimeapi/**"
+            - "**/internal/store/**"
+          allow: [$gostd, github.com/umitkavala/mini-lambda/internal/domain$]
+        sandbox:
+          list-mode: strict
+          files: ["**/internal/sandbox/**"]
+          allow: [$gostd, github.com/umitkavala/mini-lambda/internal/domain$]
+        cmd:
+          list-mode: strict
+          files: ["**/cmd/minilambda/**"]
+          allow: [$gostd, github.com/umitkavala/mini-lambda/internal]
+        # Separate and lax: in strict mode, allowing $gostd overrides this deny.
+        no-exec:
+          list-mode: lax
+          files: [$all, "!**/internal/sandbox/**", "!**/test/e2e/**"]
+          deny:
+            - pkg: os/exec
+              desc: only internal/sandbox may run external commands such as docker
+        # Packages missing from the table, and test/e2e, get no project imports.
+        everything-else:
+          list-mode: strict
+          files:
+            - $all
+            - "!**/cmd/minilambda/**"
+            - "!**/internal/api/**"
+            - "!**/internal/domain/**"
+            - "!**/internal/runtimeapi/**"
+            - "!**/internal/sandbox/**"
+            - "!**/internal/scheduler/**"
+            - "!**/internal/store/**"
+          allow: [$gostd]
+  exclusions:
+    # A "generated" header must not switch the rules off.
+    generated: disable
+    presets: [std-error-handling]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
