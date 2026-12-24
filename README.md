@@ -1,5 +1,17 @@
 # mini-lambda
 
+## Development
+
+Needs Go, make, gcc and curl on Linux amd64. `make check` downloads a pinned linter into `bin/`.
+
+| Command | What it does |
+|---|---|
+| `make check` | Format, vet, lint, import and complexity rules, unit tests with `-race` |
+| `make e2e` | Builds the binary and tests it from the outside |
+
+`bin/minilambda` listens on `127.0.0.1:8080`. Set `MINILAMBDA_ADDR` to change
+it; only loopback IP addresses are accepted.
+
 ## Deployments
 
 | Environment | How it deploys |
