@@ -1,0 +1,5 @@
+# Only the source of the service goes into the build.
+*
+!go.mod
+!cmd
+!internal

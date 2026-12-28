@@ -5,9 +5,13 @@ LINT_VERSION := 2.16.0
 LINT_SHA256 := 9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758
 LINT := bin/golangci-lint-$(LINT_VERSION)
 
+SHELLCHECK_VERSION := 0.11.0
+SHELLCHECK_SHA256 := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+SHELLCHECK := bin/shellcheck-$(SHELLCHECK_VERSION)
+
 LDFLAGS = -X main.commit=$$(git rev-parse HEAD) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-.PHONY: check fmt vet lint unit build e2e tools
+.PHONY: check fmt vet lint unit build e2e deploy-test image-test server-image tools
 
 check: fmt vet lint unit
 
@@ -18,8 +22,9 @@ vet:
 	go mod tidy -diff
 	go vet -tags e2e ./...
 
-lint: $(LINT)
+lint: $(LINT) $(SHELLCHECK)
 	$(LINT) run ./...
+	$(SHELLCHECK) infra/modules/environment/*.sh test/deploy/*.sh
 
 unit:
 	CGO_ENABLED=1 go test -race ./...
@@ -30,7 +35,27 @@ build:
 e2e: build
 	MINILAMBDA_BIN=$(CURDIR)/bin/minilambda go test -tags e2e -count=1 -v ./test/e2e
 
-tools: $(LINT)
+# Tests deploy.sh on a copy of our server: its own Docker daemon in a container.
+deploy-test: server-image
+	CGO_ENABLED=0 go build -o bin/fixture ./test/deploy/fixture
+	docker run --rm --privileged --label project=mini-lambda-test -v /var/lib/docker \
+		-v $(CURDIR):/repo:ro minilambda-test-server \
+		with-nested-cgroups bash /repo/test/deploy/deploy_test.sh
+
+image-test: server-image
+	bash test/deploy/image_test.sh minilambda-test-server
+
+server-image:
+	docker build -q --label project=mini-lambda-test -t minilambda-test-server - <test/deploy/server.Dockerfile
+
+tools: $(LINT) $(SHELLCHECK)
+
+$(SHELLCHECK):
+	@mkdir -p bin
+	@curl -fsSL -o bin/shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v$(SHELLCHECK_VERSION)/shellcheck-v$(SHELLCHECK_VERSION).linux.x86_64.tar.xz
+	@echo "$(SHELLCHECK_SHA256)  bin/shellcheck.tar.xz" | sha256sum -c -
+	@tar -xJf bin/shellcheck.tar.xz -C bin --strip-components=1 shellcheck-v$(SHELLCHECK_VERSION)/shellcheck
+	@mv bin/shellcheck $@
 
 # Linux on amd64 only, which covers CI and WSL.
 $(LINT):
