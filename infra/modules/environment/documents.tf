@@ -25,6 +25,8 @@ resource "aws_ssm_document" "deploy" {
           "export DOCKER_CONFIG=/run/mini-lambda",
           "mkdir -p /run/mini-lambda",
           # Encoded, because SSM would read Docker's {{ }} as its own parameters.
+          "echo ${filebase64("${path.module}/check-metadata.sh")} | base64 -d >/run/mini-lambda/check-metadata.sh",
+          "bash /run/mini-lambda/check-metadata.sh",
           "echo ${filebase64("${path.module}/deploy.sh")} | base64 -d >/run/mini-lambda/deploy.sh",
           "aws ecr get-login-password | docker login --username AWS --password-stdin ${local.registry} >/dev/null 2>&1",
           "bash /run/mini-lambda/deploy.sh ${local.repository} '{{ Digest }}' '{{ Commit }}'",

@@ -144,12 +144,7 @@ func TestInstance(t *testing.T) {
 }
 
 func TestDeployDocumentRunsTheTestedScript(t *testing.T) {
-	script, err := os.ReadFile("../../infra/modules/environment/deploy.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Encoded, because SSM would read Docker's {{ }} as its own parameters.
-	encoded := base64.StdEncoding.EncodeToString(script)
+	check, deploy := encodedScript(t, "check-metadata.sh"), encodedScript(t, "deploy.sh")
 
 	eachStack(t, environments, func(t *testing.T, name string, s stack) {
 		var doc struct {
@@ -163,8 +158,10 @@ func TestDeployDocumentRunsTheTestedScript(t *testing.T) {
 		if len(doc.MainSteps) != 1 {
 			t.Fatalf("document has %d steps, want 1", len(doc.MainSteps))
 		}
-		if !strings.Contains(strings.Join(doc.MainSteps[0].Inputs.RunCommand, "\n"), encoded) {
-			t.Error("document does not contain the tested deploy.sh")
+		// Nothing may be deployed to a server that exposes its credentials.
+		_, rest, found := strings.Cut(strings.Join(doc.MainSteps[0].Inputs.RunCommand, "\n"), check)
+		if !found || !strings.Contains(rest, deploy) {
+			t.Error("document does not contain the tested check-metadata.sh, then deploy.sh")
 		}
 		if got := slices.Sorted(maps.Keys(doc.Parameters)); !slices.Equal(got, []string{"Commit", "Digest"}) {
 			t.Fatalf("parameters = %v, want Commit and Digest", got)
@@ -172,6 +169,17 @@ func TestDeployDocumentRunsTheTestedScript(t *testing.T) {
 		checkPattern(t, doc.Parameters["Commit"].AllowedPattern, strings.Repeat("a", 40))
 		checkPattern(t, doc.Parameters["Digest"].AllowedPattern, "sha256:"+strings.Repeat("a", 64))
 	})
+}
+
+// encodedScript returns a script as the document holds it: encoded, because SSM
+// would read Docker's {{ }} as its own parameters.
+func encodedScript(t *testing.T, name string) string {
+	t.Helper()
+	script, err := os.ReadFile("../../infra/modules/environment/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(script)
 }
 
 // checkPattern covers what stops the deploy role from running its own commands.

@@ -2,6 +2,8 @@
 
 // Package e2e tests the real minilambda binary from the outside.
 // Run it with "make e2e", which builds the binary and sets MINILAMBDA_BIN.
+// "make e2e-remote" runs the tests that need no process of their own against
+// the deployed service at MINILAMBDA_URL.
 package e2e
 
 import (
@@ -152,7 +154,12 @@ func start(t *testing.T, addr string) *service {
 
 func startReady(t *testing.T) *service {
 	t.Helper()
-	s := start(t, "127.0.0.1:"+freePort(t))
+	var s *service
+	if url := os.Getenv("MINILAMBDA_URL"); url != "" {
+		s = &service{url: url}
+	} else {
+		s = start(t, "127.0.0.1:"+freePort(t))
+	}
 	deadline := time.Now().Add(startLimit)
 	for time.Now().Before(deadline) {
 		select {

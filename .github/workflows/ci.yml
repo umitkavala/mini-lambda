@@ -1,9 +1,9 @@
 name: CI
 
+# These logs are public, so nothing here has access to AWS.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call: # deploy.yml runs these checks before every deploy.
 
 permissions:
   contents: read
@@ -34,3 +34,19 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make e2e
+
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        target: [infra-check, pipeline-test, image-test, deploy-test, metadata-test]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make ${{ matrix.target }}
