@@ -16,7 +16,7 @@ STACKS := shared envs/acc envs/prod
 
 LDFLAGS = -X main.commit=$$(git rev-parse HEAD) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-.PHONY: check fmt vet lint unit build e2e deploy-test image-test server-image infra-check tools
+.PHONY: check fmt vet lint unit build e2e e2e-remote deploy-test metadata-test pipeline-test image-test server-image infra-check tools
 
 check: fmt vet lint unit
 
@@ -29,7 +29,7 @@ vet:
 
 lint: $(LINT) $(SHELLCHECK)
 	$(LINT) run ./...
-	$(SHELLCHECK) infra/modules/environment/*.sh test/deploy/*.sh
+	$(SHELLCHECK) infra/modules/environment/*.sh test/deploy/*.sh test/pipeline/*.sh scripts/*.sh
 
 unit:
 	CGO_ENABLED=1 go test -race ./...
@@ -40,12 +40,20 @@ build:
 e2e: build
 	MINILAMBDA_BIN=$(CURDIR)/bin/minilambda go test -tags e2e -count=1 -v ./test/e2e
 
-# Tests deploy.sh on a copy of our server: its own Docker daemon in a container.
-deploy-test: server-image
+# Tests the server scripts on a copy of our server: its own Docker daemon in a container.
+deploy-test metadata-test: server-image
 	CGO_ENABLED=0 go build -o bin/fixture ./test/deploy/fixture
 	docker run --rm --privileged --label project=mini-lambda-test -v /var/lib/docker \
 		-v $(CURDIR):/repo:ro minilambda-test-server \
-		with-nested-cgroups bash /repo/test/deploy/deploy_test.sh
+		with-nested-cgroups bash /repo/test/deploy/$(@:-test=_test.sh)
+
+pipeline-test:
+	bash test/pipeline/remote_deploy_test.sh
+
+# Tests a deployed service. Usage: make e2e-remote MINILAMBDA_URL=http://...
+e2e-remote:
+	MINILAMBDA_URL=$(MINILAMBDA_URL) go test -tags e2e -count=1 -v ./test/e2e \
+		-run '^(TestHealth|TestVersionReportsCommitAndBuildTime|TestUnknownPathIsNotFound)$$'
 
 image-test: server-image
 	bash test/deploy/image_test.sh minilambda-test-server

@@ -69,6 +69,56 @@ terraform {
 Changing `boot.sh` or the AMI replaces the server. The data disk is kept, but the
 instance ID changes and the service is gone until the next deploy.
 
+## Connect GitHub
+
+Do this once, after applying. Run it from the repository root.
+
+1. Let only `main` use the environments, which hold the AWS roles. The second
+   command repeats prod's reviewer, because it replaces all protection rules.
+
+   ```bash
+   repo=repos/umitkavala/mini-lambda
+   branches='"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}'
+   gh api -X PUT $repo/environments/acc --input - <<<"{$branches}"
+   gh api -X PUT $repo/environments/prod --input - \
+     <<<"{$branches,\"reviewers\":[{\"type\":\"User\",\"id\":$(gh api user --jq .id)}]}"
+   ```
+
+2. Store the role ARNs and instance IDs as secrets, which GitHub hides in logs:
+
+   ```bash
+   out() { tf -chdir="infra/$1" output -raw "$2"; }
+   out shared build_role_arn | gh secret set BUILD_ROLE_ARN
+   for env in acc prod; do
+     out envs/$env deploy_role_arn | gh secret set DEPLOY_ROLE_ARN --env $env
+     out envs/$env instance_id | gh secret set INSTANCE_ID --env $env
+   done
+   ```
+
+   Set `INSTANCE_ID` again whenever Terraform replaces a server.
+
+## Deploy
+
+Merging to `main` runs the checks, builds one image, deploys it to acc and tests
+it there. Prod then waits for approval and gets the same image.
+
+Before every deploy the server checks that containers cannot reach the metadata
+service. After it, the server checks `/health` and `/version` and goes back to
+the earlier version if either is wrong. The service is down for a few seconds
+while the versions change places.
+
+To practise a rollback:
+
+```bash
+gh workflow run deploy.yml -f drill=acc   # or prod, which asks for approval
+```
+
+The run is green only when the server rolled back. It needs an earlier deploy to
+go back to.
+
+To see why a deploy failed, open Run Command in the Systems Manager console. The
+pipeline does not print it, because its logs are public.
+
 ## IAM permissions
 
 `test/infra/iam_test.go` holds the exact list. `*` appears only where AWS has no

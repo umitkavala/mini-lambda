@@ -1,35 +1,162 @@
 name: Deploy
 
-# acc deploys on every push to main.
-# prod only deploys when someone starts this workflow by hand and picks "prod":
-# GitHub's required reviewers are not available for this private repo's plan.
+# Every push to main goes to acc, and after approval to prod, as one image.
+#
+# The rollback drill deploys the same way, but expects a commit that does not
+# exist. The smoke test then fails, and the server has to roll back by itself.
+#
+# These logs are public. Never print what AWS returns.
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      environment:
-        description: Environment to deploy to
+      drill:
+        description: Run a rollback drill in this environment
         type: choice
-        options: [acc, prod]
-        default: acc
+        options: [none, acc, prod]
+        default: none
 
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-${{ inputs.environment || 'acc' }}
-  cancel-in-progress: false
+env:
+  AWS_REGION: eu-north-1
+  DRILL_COMMIT: "0000000000000000000000000000000000000000"
 
 jobs:
-  deploy:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: check
     # Manual runs can be started from any branch; only main may be deployed.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment || 'acc' }}
-    env:
-      TARGET: ${{ inputs.environment || 'acc' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Deploy (placeholder)
-        run: echo "Would deploy $GITHUB_SHA to $TARGET"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.BUILD_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Build the image, or find the one already built for this commit
+        id: image
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          echo "::add-mask::$account"
+          registry=$account.dkr.ecr.$AWS_REGION.amazonaws.com
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry" >/dev/null 2>&1
+
+          find_digest() {
+            aws ecr batch-get-image --repository-name mini-lambda --image-ids "imageTag=$GITHUB_SHA" \
+              --query 'images[0].imageId.imageDigest' --output text
+          }
+          digest=$(find_digest)
+          if [[ $digest != sha256:* ]]; then
+            docker buildx build --quiet --push --provenance=false --platform linux/arm64 \
+              --build-arg COMMIT="$GITHUB_SHA" --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --tag "$registry/mini-lambda:$GITHUB_SHA" . >/dev/null
+            digest=$(find_digest)
+          fi
+          [[ $digest == sha256:* ]]
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+  acc:
+    needs: build
+    if: inputs.drill != 'prod'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: acc
+    concurrency:
+      group: deploy-acc
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      INSTANCE_ID: ${{ secrets.INSTANCE_ID }}
+      DOCUMENT: mini-lambda-acc-deploy
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Start the server, which stops every night
+        run: |
+          aws ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null 2>&1 ||
+            { echo "could not start the server"; exit 1; }
+      - name: Deploy
+        if: inputs.drill != 'acc'
+        run: bash scripts/remote-deploy.sh "$DIGEST" "$GITHUB_SHA"
+      - name: End-to-end tests through a tunnel
+        if: inputs.drill != 'acc'
+        run: |
+          aws ssm start-session --target "$INSTANCE_ID" --document-name mini-lambda-acc-tunnel \
+            --parameters localPortNumber=18080 >/dev/null 2>&1 &
+          for _ in {1..30}; do
+            curl -fsS -m 2 http://127.0.0.1:18080/health >/dev/null 2>&1 && break
+            sleep 1
+          done
+          make e2e-remote MINILAMBDA_URL=http://127.0.0.1:18080
+      - name: Rollback drill
+        if: inputs.drill == 'acc'
+        run: |
+          code=0
+          bash scripts/remote-deploy.sh "$DIGEST" "$DRILL_COMMIT" || code=$?
+          ((code == 10)) || { echo "drill failed: want a rollback"; exit 1; }
+
+  prod:
+    needs: [build, acc]
+    # A prod drill skips acc, and a skipped job would otherwise skip this one.
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (inputs.drill == 'prod' || (inputs.drill != 'acc' && needs.acc.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: prod # Waits here for a person to approve.
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      INSTANCE_ID: ${{ secrets.INSTANCE_ID }}
+      DOCUMENT: mini-lambda-prod-deploy
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Deploy, smoke test, and roll back if it fails
+        if: inputs.drill != 'prod'
+        run: bash scripts/remote-deploy.sh "$DIGEST" "$GITHUB_SHA"
+      - name: Rollback drill
+        if: inputs.drill == 'prod'
+        run: |
+          code=0
+          bash scripts/remote-deploy.sh "$DIGEST" "$DRILL_COMMIT" || code=$?
+          ((code == 10)) || { echo "drill failed: want a rollback"; exit 1; }
