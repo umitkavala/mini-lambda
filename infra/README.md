@@ -8,9 +8,10 @@
 Both environments use `modules/environment`. Only acc stops at 23:00 UTC every
 night, and only acc has a tunnel for the end-to-end tests.
 
-The AWS account is shared with another project. Every resource here is new, is
-named `mini-lambda*` and is tagged `project=lambda-learning`. `make infra-check`
-enforces this without AWS credentials.
+The AWS account is shared with another project. Every resource here is new and is
+named `mini-lambda*`. The tag `project=lambda-learning` feeds the budget, and
+`app=mini-lambda` separates these costs from other work with the same project
+tag. `make infra-check` enforces this without AWS credentials.
 
 ## Apply
 

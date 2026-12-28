@@ -17,6 +17,7 @@ locals {
   tags = {
     Name        = local.name
     project     = "lambda-learning"
+    app         = "mini-lambda"
     environment = var.environment
   }
 }

@@ -96,8 +96,9 @@ func TestEveryResourceIsTaggedAsOurs(t *testing.T) {
 func checkTags(t *testing.T, r resource, env string) {
 	t.Helper()
 	tags, _ := r.Values["tags"].(map[string]any) // No tags gives an empty map.
-	// The $20 budget filters on the project tag.
-	for key, want := range map[string]string{"project": "lambda-learning", "environment": env} {
+	// The $20 budget filters on project, which other work shares. app is only ours.
+	expected := map[string]string{"project": "lambda-learning", "app": "mini-lambda", "environment": env}
+	for key, want := range expected {
 		if tags[key] != want {
 			t.Errorf("%s: tag %s = %v, want %s", r.Address, key, tags[key], want)
 		}
