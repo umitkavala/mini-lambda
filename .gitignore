@@ -5,3 +5,8 @@
 *.tfstate
 *.tfstate.*
 /bin/
+# Account details stay out of this public repository.
+*.tfvars
+*_override.tf
+backend.hcl
+*.tfplan
