@@ -9,9 +9,14 @@ SHELLCHECK_VERSION := 0.11.0
 SHELLCHECK_SHA256 := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK := bin/shellcheck-$(SHELLCHECK_VERSION)
 
+TERRAFORM_VERSION := 1.17.3
+TERRAFORM_SHA256 := c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+TERRAFORM := $(CURDIR)/bin/terraform-$(TERRAFORM_VERSION)
+STACKS := shared envs/acc envs/prod
+
 LDFLAGS = -X main.commit=$$(git rev-parse HEAD) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-.PHONY: check fmt vet lint unit build e2e deploy-test image-test server-image tools
+.PHONY: check fmt vet lint unit build e2e deploy-test image-test server-image infra-check tools
 
 check: fmt vet lint unit
 
@@ -20,7 +25,7 @@ fmt:
 
 vet:
 	go mod tidy -diff
-	go vet -tags e2e ./...
+	go vet -tags e2e,infra ./...
 
 lint: $(LINT) $(SHELLCHECK)
 	$(LINT) run ./...
@@ -48,7 +53,24 @@ image-test: server-image
 server-image:
 	docker build -q --label project=mini-lambda-test -t minilambda-test-server - <test/deploy/server.Dockerfile
 
-tools: $(LINT) $(SHELLCHECK)
+# Creates every stack against a mocked AWS. The dummy credentials and the
+# disabled metadata lookup make sure that nothing can reach a real account.
+infra-check: export AWS_ACCESS_KEY_ID := test
+infra-check: export AWS_SECRET_ACCESS_KEY := test
+infra-check: export AWS_EC2_METADATA_DISABLED := true
+infra-check: export AWS_PROFILE :=
+infra-check: export TF_PLUGIN_CACHE_DIR := $(CURDIR)/bin/terraform-plugins
+infra-check: $(TERRAFORM)
+	$(TERRAFORM) fmt -check -recursive infra
+	@mkdir -p bin/infra "$$TF_PLUGIN_CACHE_DIR"
+	@for s in $(STACKS); do $(TERRAFORM) -chdir=infra/$$s init -backend=false -input=false >/dev/null; done
+	@for s in $(STACKS); do \
+		$(TERRAFORM) -chdir=infra/$$s test -json -verbose >bin/infra/$${s##*/}.jsonl & \
+	done; wait
+	@grep -h '"@level":"error"' bin/infra/*.jsonl || true
+	INFRA_RESULTS=$(CURDIR)/bin/infra go test -tags infra -count=1 ./test/infra
+
+tools: $(LINT) $(SHELLCHECK) $(TERRAFORM)
 
 $(SHELLCHECK):
 	@mkdir -p bin
@@ -56,6 +78,13 @@ $(SHELLCHECK):
 	@echo "$(SHELLCHECK_SHA256)  bin/shellcheck.tar.xz" | sha256sum -c -
 	@tar -xJf bin/shellcheck.tar.xz -C bin --strip-components=1 shellcheck-v$(SHELLCHECK_VERSION)/shellcheck
 	@mv bin/shellcheck $@
+
+$(TERRAFORM):
+	@mkdir -p bin
+	@curl -fsSL -o bin/terraform.zip https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_linux_amd64.zip
+	@echo "$(TERRAFORM_SHA256)  bin/terraform.zip" | sha256sum -c -
+	@unzip -q -o bin/terraform.zip terraform -d bin
+	@mv bin/terraform $@
 
 # Linux on amd64 only, which covers CI and WSL.
 $(LINT):
