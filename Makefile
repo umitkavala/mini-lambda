@@ -62,7 +62,8 @@ server-image:
 	docker build -q --label project=mini-lambda-test -t minilambda-test-server - <test/deploy/server.Dockerfile
 
 # Creates every stack against a mocked AWS. The dummy credentials and the
-# disabled metadata lookup make sure that nothing can reach a real account.
+# disabled metadata lookup make sure that nothing can reach a real account. The
+# separate data folders keep the tests away from the real state after an apply.
 infra-check: export AWS_ACCESS_KEY_ID := test
 infra-check: export AWS_SECRET_ACCESS_KEY := test
 infra-check: export AWS_EC2_METADATA_DISABLED := true
@@ -71,9 +72,10 @@ infra-check: export TF_PLUGIN_CACHE_DIR := $(CURDIR)/bin/terraform-plugins
 infra-check: $(TERRAFORM)
 	$(TERRAFORM) fmt -check -recursive infra
 	@mkdir -p bin/infra "$$TF_PLUGIN_CACHE_DIR"
-	@for s in $(STACKS); do $(TERRAFORM) -chdir=infra/$$s init -backend=false -input=false >/dev/null; done
+	@for s in $(STACKS); do TF_DATA_DIR=$(CURDIR)/bin/infra/$${s##*/} \
+		$(TERRAFORM) -chdir=infra/$$s init -backend=false -input=false >/dev/null; done
 	@for s in $(STACKS); do \
-		$(TERRAFORM) -chdir=infra/$$s test -json -verbose >bin/infra/$${s##*/}.jsonl & \
+		TF_DATA_DIR=$(CURDIR)/bin/infra/$${s##*/} $(TERRAFORM) -chdir=infra/$$s test -json -verbose >bin/infra/$${s##*/}.jsonl & \
 	done; wait
 	@grep -h '"@level":"error"' bin/infra/*.jsonl || true
 	INFRA_RESULTS=$(CURDIR)/bin/infra go test -tags infra -count=1 ./test/infra
