@@ -14,12 +14,17 @@
 #
 #   MINILAMBDA_ADDR       address of the service      (default 127.0.0.1:8080)
 #   MINILAMBDA_CONTAINER  container name              (default minilambda)
+#   MINILAMBDA_DISK       mount point of the data disk (default /var/lib/minilambda)
 #   SMOKE_TIMEOUT         seconds to become healthy   (default 60)
+#
+#   The service may write only to MINILAMBDA_DATA_DIR, a folder on the data disk.
+#   It has the same path inside and outside the container.
 set -uo pipefail
 
 readonly DEPLOY=/repo/infra/modules/environment/deploy.sh
 readonly REGISTRY=127.0.0.1:5000
 readonly REPO=$REGISTRY/minilambda
+readonly DISK=/var/lib/minilambda
 
 fail() {
   echo "    $*"
@@ -203,11 +208,43 @@ test_container_is_locked_down() {
   want_setting "security options" '{{.HostConfig.SecurityOpt}}' '[no-new-privileges]'
   want_setting "has a memory limit" '{{gt .HostConfig.Memory 0}}' true
   want_setting "process limit" '{{.HostConfig.PidsLimit}}' 256
-  # Session 4 needs the Docker socket. Until then, nothing is mounted.
-  want_setting "mounts" '{{len .Mounts}}' 0
+  want_setting "user" '{{.Config.User}}' 65532:65532
+  # Session 4 needs the Docker socket. Until then, only the data folder is mounted.
+  want_setting "mounts" '{{range .Mounts}}{{.Type}} {{.Source}} {{.Destination}} {{.RW}};{{end}}' \
+    "bind $DISK/service $DISK/service true;"
+}
+
+# Each fixture adds its commit to a file in the data folder when it starts.
+test_data_survives_an_upgrade() {
+  local file="$DISK/service/started-${MINILAMBDA_ADDR#*:}" got
+  deploy 0 v1
+  deploy 0 v2
+  got=$(cat "$file" 2>&1)
+  [[ $got == "$(commit_of v1)"$'\n'"$(commit_of v2)" ]] || fail "data folder holds '$got', want v1 and v2"
+}
+
+test_data_folder_is_private() {
+  deploy 0 v1
+  local got
+  got=$(stat -c '%u:%g %a' "$DISK/service" 2>&1)
+  [[ $got == "65532:65532 700" ]] || fail "data folder is '$got', want '65532:65532 700'"
+}
+
+# Otherwise functions would silently land on the system disk, and get lost when
+# the server is replaced.
+test_missing_data_disk_stops_the_deploy() {
+  deploy 0 v1
+  local before
+  before=$(container_id)
+  mkdir -p /tmp/not-a-disk
+  MINILAMBDA_DISK=/tmp/not-a-disk deploy 1 v2
+  [[ $(container_id) == "$before" ]] || fail "the running container was restarted or replaced"
+  serving v1
 }
 
 start_server() {
+  # Stands in for the data disk.
+  mkdir -p "$DISK" && mount -t tmpfs tmpfs "$DISK" || return 1
   dockerd >/tmp/dockerd.log 2>&1 &
   /repo/bin/fixture registry >/tmp/registry.log 2>&1 &
   local i

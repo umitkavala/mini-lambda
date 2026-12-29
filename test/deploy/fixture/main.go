@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -61,6 +62,9 @@ func serve(s settings) error {
 	if s.mode == "crash" {
 		return errors.New("crashing on purpose")
 	}
+	if err := recordStart(s.commit); err != nil {
+		log.Print(err) // The tests notice the missing record.
+	}
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		switch s.mode {
 		case "unhealthy":
@@ -85,6 +89,22 @@ func serve(s settings) error {
 		os.Exit(0)
 	}()
 	return http.ListenAndServe(os.Getenv("MINILAMBDA_ADDR"), nil)
+}
+
+// recordStart adds the commit to a file in the data folder. The tests run in
+// parallel, so the file is named after the port.
+func recordStart(commit string) error {
+	_, port, err := net.SplitHostPort(os.Getenv("MINILAMBDA_ADDR"))
+	if err != nil {
+		return err
+	}
+	name := path.Join(os.Getenv("MINILAMBDA_DATA_DIR"), "started-"+port)
+	f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(f, commit)
+	return errors.Join(err, f.Close())
 }
 
 func reply(w http.ResponseWriter, body map[string]string) {

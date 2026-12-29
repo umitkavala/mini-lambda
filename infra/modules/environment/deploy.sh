@@ -11,6 +11,12 @@ set -uo pipefail
 readonly CURRENT=${MINILAMBDA_CONTAINER:-minilambda}
 readonly NEXT=${CURRENT}-next
 readonly ADDR=${MINILAMBDA_ADDR:-127.0.0.1:8080}
+readonly DISK=${MINILAMBDA_DISK:-/var/lib/minilambda}
+# A folder on the disk, not the disk itself: if the disk is missing, the folder
+# is too, and the container cannot start and write to the system disk instead.
+readonly DATA=$DISK/service
+# The unprivileged user of our image.
+readonly SERVICE_USER=65532:65532
 readonly SMOKE_TIMEOUT=${SMOKE_TIMEOUT:-60}
 # The service drains for 10 seconds, so it needs more than Docker's default 10.
 readonly STOP_TIMEOUT=20
@@ -22,6 +28,11 @@ stop_with() {
 
 exists() { docker container inspect "$1" >/dev/null 2>&1; }
 
+prepare_data_folder() {
+  mountpoint -q "$DISK" || return 1
+  mkdir -p "$DATA" && chown "$SERVICE_USER" "$DATA" && chmod 700 "$DATA"
+}
+
 create_next() {
   local -a logging=()
   if [[ -n ${LOG_GROUP:-} ]]; then
@@ -31,6 +42,8 @@ create_next() {
   fi
   docker create --name "$NEXT" --label project=mini-lambda \
     --network host --env "MINILAMBDA_ADDR=$ADDR" \
+    --user "$SERVICE_USER" --env "MINILAMBDA_DATA_DIR=$DATA" \
+    --mount "type=bind,source=$DATA,target=$DATA" \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
     --memory 256m --pids-limit 256 \
     "${logging[@]}" "$1" >/dev/null
@@ -66,6 +79,7 @@ main() {
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || stop_with 2 "invalid digest"
   [[ $commit =~ ^[0-9a-f]{40}$ ]] || stop_with 2 "invalid commit"
 
+  prepare_data_folder || stop_with 1 "the data disk is not ready"
   docker pull -q "$repository@$digest" >/dev/null || stop_with 1 "could not pull the image"
 
   if exists "$NEXT"; then
