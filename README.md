@@ -3,6 +3,7 @@
 ## Development
 
 Needs Go, make, gcc and curl on Linux amd64. `make check` downloads a pinned linter into `bin/`.
+`make e2e` also needs the AWS CLI and Python 3 with `venv`. It installs a pinned boto3 into `bin/`.
 
 | Command | What it does |
 |---|---|

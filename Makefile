@@ -14,6 +14,8 @@ TERRAFORM_SHA256 := c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd
 TERRAFORM := $(CURDIR)/bin/terraform-$(TERRAFORM_VERSION)
 STACKS := shared envs/acc envs/prod
 
+E2E_PYTHON := $(CURDIR)/bin/e2e-python/bin/python
+
 LDFLAGS = -X main.commit=$$(git rev-parse HEAD) -X main.buildTime=$$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 .PHONY: check fmt vet lint unit build e2e e2e-remote deploy-test metadata-test pipeline-test image-test server-image infra-check tools
@@ -37,8 +39,11 @@ unit:
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/minilambda ./cmd/minilambda
 
-e2e: build
-	MINILAMBDA_BIN=$(CURDIR)/bin/minilambda go test -tags e2e -count=1 -v ./test/e2e
+e2e: export MINILAMBDA_BIN := $(CURDIR)/bin/minilambda
+e2e: export MINILAMBDA_PYTHON := $(E2E_PYTHON)
+e2e: build $(E2E_PYTHON)
+	data=$$(mktemp -d); trap 'rm -rf "$$data"' EXIT; \
+	MINILAMBDA_DATA_DIR=$$data go test -tags e2e -count=1 -v ./test/e2e
 
 # Tests the server scripts on a copy of our server: its own Docker daemon in a container.
 deploy-test metadata-test: server-image
@@ -51,9 +56,11 @@ pipeline-test:
 	bash test/pipeline/remote_deploy_test.sh
 
 # Tests a deployed service. Usage: make e2e-remote MINILAMBDA_URL=http://...
-e2e-remote:
-	MINILAMBDA_URL=$(MINILAMBDA_URL) go test -tags e2e -count=1 -v ./test/e2e \
-		-run '^(TestHealth|TestVersionReportsCommitAndBuildTime|TestUnknownPathIsNotFound)$$'
+# The time limit leaves room for large uploads through the tunnel.
+e2e-remote: export MINILAMBDA_PYTHON := $(E2E_PYTHON)
+e2e-remote: $(E2E_PYTHON)
+	MINILAMBDA_URL=$(MINILAMBDA_URL) go test -tags e2e -count=1 -timeout 20m -v ./test/e2e \
+		-run '^(TestHealth|TestVersionReportsCommitAndBuildTime|TestUnknownPathIsNotFound|TestFunctionsWithBoto3|Test.*WithCLI)$$'
 
 image-test: server-image
 	bash test/deploy/image_test.sh minilambda-test-server
@@ -79,6 +86,12 @@ infra-check: $(TERRAFORM)
 	done; wait
 	@grep -h '"@level":"error"' bin/infra/*.jsonl || true
 	INFRA_RESULTS=$(CURDIR)/bin/infra go test -tags infra -count=1 ./test/infra
+
+# boto3 for the end-to-end tests, pinned by hash.
+$(E2E_PYTHON): test/e2e/requirements.txt
+	python3 -m venv --clear --copies bin/e2e-python
+	$@ -m pip install -q --disable-pip-version-check --require-hashes -r $<
+	@touch $@
 
 tools: $(LINT) $(SHELLCHECK) $(TERRAFORM)
 
