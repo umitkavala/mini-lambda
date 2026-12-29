@@ -32,6 +32,7 @@ locals {
   tags = {
     Name        = "mini-lambda-shared"
     project     = "lambda-learning"
+    app         = "mini-lambda"
     environment = "shared"
   }
 }
